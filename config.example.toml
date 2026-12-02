@@ -1200,6 +1200,10 @@ base_url = "https://api.deepseek.com/beta"
 # max_install_size_bytes = 5_242_880
 # scan_codewhale_only = false # true: ignore Claude/OpenCode/Cursor/agentskills.io skill dirs
 # flat_workspace_root = false # true: opt in to trusted <workspace>/skills content
+# always_load = ["spike-distillation"] # inject these skill bodies from turn one, as if
+#                                     # `load_skill name=<id>` had already run. Empty by
+#                                     # default; `/skills disable` and `explicit_only`
+#                                     # still win over an entry here.
 
 # Model-stream budgets and HTTP transport. `config dump` shows effective values.
 # Legacy [tui] stream_* keys remain fallbacks when a canonical field is absent.
