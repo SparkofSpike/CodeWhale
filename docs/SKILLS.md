@@ -394,7 +394,13 @@ always_load = []
 
 See [CONFIGURATION.md](CONFIGURATION.md) for the full config surface.
 
-`[skills] always_load` makes named skills reliably present without waiting for a model decision to call `load_skill`. At session start the parent session injects each listed skill's full body into the skills-tools fragment, before the first turn. Skills not listed are unaffected, and a name that matches no discovered skill is logged as a warning rather than silently skipped. The list merges like other `[skills]` fields — an explicit list replaces the inherited one — and accepts the same names as `load_skill name=<id>`, so `documents` and `docx` resolve alike. Combined output is capped by the fragment byte ceiling (`MAX_FRAGMENT_BYTES`, 40,000 bytes); anything beyond that is truncated with a warning. Because the body is computed once at session start and stays stable for the session, it does not disturb the KV-cache prefix.
+`[skills] always_load` makes named skills reliably present without waiting for a model decision to call `load_skill`. On the parent session's first turn each listed skill's full body is rendered into the skills-tools fragment. Skills not listed are unaffected. The list merges like other `[skills]` fields — an explicit list replaces the inherited one — and accepts the same names as `load_skill name=<id>`, so `documents` and `docx` resolve alike.
+
+Names pass the same two gates `load_skill` enforces, so this setting cannot override a decision the user already made: `into_enabled()` drops a skill switched off through `/skills disable`, and `model_invocable()` drops one marked `explicit_only` or `disabled` in `[skills.bundled]`. Both cases log a warning that says which gate refused the entry. An entry resolving to nothing at all is logged too, naming the candidate causes — a misspelling, a bundled-policy filter, or an untrusted project root — rather than vanishing silently. Entries are de-duplicated by resolved skill identity, so an alias and its target cost one body.
+
+Combined output is capped by the fragment byte ceiling (`MAX_FRAGMENT_BYTES`, 40,000 bytes); anything beyond that is truncated with a warning. This fragment is part of the session's cached prefix and is not subject to `[skills].listing_budget_fraction` or the instruction-budget trim, which apply to the catalogue and project instructions respectively — a large enough `always_load` can therefore consume a real share of the static prefix.
+
+The body is recomputed on every prompt compose, but a change reaches the model as an appended `<context_update>` rather than an in-place rewrite, so the cached prefix is never disturbed mid-session.
 
 
 ### Bundled skills

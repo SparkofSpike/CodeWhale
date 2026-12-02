@@ -13,14 +13,18 @@ use codewhale_engine::prompts::{
     PromptSessionContext, system_prompt_flat_text,
     system_prompt_for_mode_with_context_skills_and_session,
 };
-use codewhale_runtime::config::{BundledSkillsConfig, SkillsConfig};
+use codewhale_runtime::config::SkillsConfig;
 
 fn write_skill(root: &Path, name: &str, body: &str) {
+    write_skill_with_frontmatter(root, name, "", body);
+}
+
+fn write_skill_with_frontmatter(root: &Path, name: &str, extra: &str, body: &str) {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir).expect("skill dir");
     std::fs::write(
         dir.join("SKILL.md"),
-        format!("---\nname: {name}\ndescription: {name} description\n---\n\n{body}\n"),
+        format!("---\nname: {name}\ndescription: {name} description\n{extra}---\n\n{body}\n"),
     )
     .expect("skill file");
 }
@@ -92,37 +96,46 @@ fn always_load_skips_a_name_no_discovered_skill_matches() {
 }
 
 #[test]
-fn always_load_only_reads_what_discovery_still_exposes() {
-    // `always_load` resolves names through the registry, so a `[skills.bundled]`
-    // decision that removed a skill from discovery also removes it here. This
-    // pins that indirection: if `always_load` ever grew its own lookup that
-    // bypassed policy, this would start passing a body it should not see.
-    //
-    // The disabled path only applies to an *installed bundled copy* whose body
-    // matches the shipped one byte for byte
-    // (`system::read_bundled_copy_body`). Building that fixture here would copy
-    // a shipped body and depend on the installer's layout, so this guard states
-    // the contract that matters — the registry is the only source — without
-    // pretending to re-test bundled policy, which `crates/skills` already owns.
+fn always_load_refuses_a_skill_marked_explicit_only() {
+    // `invocation: explicit-only` in a skill's frontmatter is the author saying
+    // "do not load this for the model". `load_skill` enforces that through
+    // `model_invocable()`; `always_load` must enforce it too, or the setting
+    // silently overrides a decision someone made on purpose. This assertion
+    // fails the moment that gate is dropped.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let skills_dir = tmp.path().join("skills");
+    write_skill_with_frontmatter(
+        &skills_dir,
+        "manual-only",
+        "invocation: explicit-only\n",
+        "manual-only body",
+    );
+
+    let text = render(&workspace, &skills_dir, configured(&["manual-only"]));
+    assert!(
+        !text.contains("manual-only body"),
+        "a skill whose frontmatter forbids model invocation must not be \
+         injected by always_load: {text}"
+    );
+}
+
+#[test]
+fn always_load_spends_one_body_when_two_names_resolve_to_one_skill() {
+    // `always_load()` de-duplicates the raw strings, but `registry.get()` also
+    // answers aliases and folds case. Without identity-level de-duplication,
+    // ["pdf", "PDF"] would render the same body twice and burn the budget.
     let tmp = tempfile::tempdir().expect("tempdir");
     let workspace = tmp.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
     let skills_dir = tmp.path().join("skills");
     write_skill(&skills_dir, "pdf", "pdf body");
 
-    let mut skills = configured(&["pdf"]);
-    // A name that no discovered skill answers to, under the same policy that
-    // would filter a bundled install. The body must stay out of the prompt.
-    skills.bundled = BundledSkillsConfig {
-        disabled: Some(vec!["pdf".to_string()]),
-        ..Default::default()
-    };
-
-    let text = render(&workspace, &skills_dir, skills);
-    let present = text.contains("pdf body");
-    assert!(
-        present,
-        "a plain directory skill is not a bundled copy, so policy leaves it \
-         discoverable and always_load still shows it: {text}"
+    let text = render(&workspace, &skills_dir, configured(&["pdf", "PDF"]));
+    assert_eq!(
+        text.matches("pdf body").count(),
+        1,
+        "one skill listed under two spellings must contribute one body: {text}"
     );
 }

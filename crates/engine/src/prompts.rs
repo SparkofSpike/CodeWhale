@@ -1661,8 +1661,14 @@ fn render_route_fragment(session_context: &PromptSessionContext<'_>) -> String {
 /// skill the user needs on every turn is present from the first request
 /// instead of waiting for an on-demand `load_skill` (#7648).
 ///
-/// A name that matches no discovered skill warns and is skipped rather than
-/// disappearing silently; the caller's fragment cap still bounds total size.
+/// Resolves names through the same two activation gates `load_skill` uses:
+/// `into_enabled()` applies the `/skills disable` state store, and
+/// `model_invocable()` refuses `explicit_only` and `disabled` skills. A skill
+/// the user switched off must not come back through this setting.
+///
+/// A name that resolves to no injectable skill warns, naming why, rather than
+/// disappearing silently. Entries are de-duplicated by resolved skill identity,
+/// so an alias and its target cannot spend the byte budget twice.
 fn always_load_skills_body(
     workspace: &Path,
     skills_dir: Option<&Path>,
@@ -1677,17 +1683,34 @@ fn always_load_skills_body(
         skills_dir,
         &session_context.skills_config,
         session_context.plugin_registry,
-    );
+    )
+    .into_enabled();
     let mut rendered = String::new();
+    let mut injected: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for name in &names {
         let Some(skill) = registry.get(name) else {
             tracing::warn!(
                 target: "codewhale::skills",
                 skill = %name,
-                "skills.always_load entry names no discovered skill; it was not injected"
+                "skills.always_load entry resolved to no enabled skill: it is misspelt, \
+                 filtered by [skills.bundled] policy, or in an untrusted project root; \
+                 it was not injected"
             );
             continue;
         };
+        if !skill.invocation.model_invocable() {
+            tracing::warn!(
+                target: "codewhale::skills",
+                skill = %skill.name,
+                invocation = ?skill.invocation,
+                "skills.always_load entry names a skill that forbids model invocation \
+                 (explicit_only or disabled); it was not injected"
+            );
+            continue;
+        }
+        if !injected.insert(skill.name.as_str()) {
+            continue;
+        }
         if !rendered.is_empty() {
             rendered.push_str("\n\n");
         }
@@ -2403,25 +2426,26 @@ mod tests {
     }
 
     #[test]
-    fn always_load_ignores_names_no_skill_matches() {
+    fn always_load_skips_a_skill_that_forbids_model_invocation() {
         let _env_guard = crate::test_support::lock_test_env();
         let tmp = tempdir().expect("tempdir");
         let _home = ScopedHome::set(tmp.path().join("home"));
         let workspace = tmp.path().join("workspace");
         crate::test_support::trust_workspace(&workspace);
         let configured_dir = tmp.path().join("configured-skills");
-        write_test_skill(&configured_dir, "present", "present skill");
+        write_test_skill(&configured_dir, "kept", "kept skill");
+        write_skill_with_invocation(&configured_dir, "manual-only", "manual-only skill");
 
         let text = render_with_session_context(
             &workspace,
             Some(&configured_dir),
-            always_load_session_context(vec![
-                "present".to_string(),
-                "spike-distilaton".to_string(),
-            ]),
+            always_load_session_context(vec!["kept".to_string(), "manual-only".to_string()]),
         );
-        assert!(text.contains("# Skill: present"), "{text}");
-        assert!(!text.contains("spike-distilaton"), "{text}");
+        assert!(text.contains("# Skill: kept"), "{text}");
+        assert!(
+            !text.contains("# Skill: manual-only"),
+            "explicit-only must keep the skill out of model loading: {text}"
+        );
     }
 
     #[test]
@@ -2483,11 +2507,24 @@ mod tests {
     }
 
     fn write_test_skill(root: &std::path::Path, name: &str, description: &str) {
+        write_skill_with_frontmatter(root, name, "", description);
+    }
+
+    fn write_skill_with_invocation(root: &std::path::Path, name: &str, description: &str) {
+        write_skill_with_frontmatter(root, name, "invocation: explicit-only\n", description);
+    }
+
+    fn write_skill_with_frontmatter(
+        root: &std::path::Path,
+        name: &str,
+        extra: &str,
+        description: &str,
+    ) {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).expect("skill dir");
         std::fs::write(
             dir.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n"),
+            format!("---\nname: {name}\ndescription: {description}\n{extra}---\n\n# {name}\n"),
         )
         .expect("skill file");
     }
