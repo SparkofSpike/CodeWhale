@@ -1224,7 +1224,7 @@ pub fn system_prompt_for_mode_with_context_skills_session_and_approval_for_host(
 pub fn system_prompt_with_instruction_assembly_for_host(
     workspace: &Path,
     _working_set_summary: Option<&str>,
-    _skills_dir: Option<&Path>,
+    skills_dir: Option<&Path>,
     instructions: Option<&[InstructionSource]>,
     session_context: PromptSessionContext<'_>,
     prompt_host: PromptHost,
@@ -1398,12 +1398,14 @@ pub fn system_prompt_with_instruction_assembly_for_host(
 
     let session_relay_body = load_handoff_block(workspace);
 
+    let always_load_body = always_load_skills_body(workspace, skills_dir, &session_context);
+
     let mut world_state = world_state_from_session_facts(
         Some(workspace_body.as_str()),
         permissions_body.as_deref(),
         Some(route_body.as_str()),
         None, // AgentTopology is updated by runtime callers when available.
-        None, // Skills stay in the constitution prefix (skills-dir-static).
+        always_load_body.as_deref(),
         session_relay_body.as_deref(),
     );
     // Project-instruction import (#3978, #4079) as a typed fragment with
@@ -1653,6 +1655,53 @@ fn render_route_fragment(session_context: &PromptSessionContext<'_>) -> String {
             "off"
         },
     )
+}
+
+/// Render the bodies named by `[skills] always_load` for this workspace, so a
+/// skill the user needs on every turn is present from the first request
+/// instead of waiting for an on-demand `load_skill` (#7648).
+///
+/// A name that matches no discovered skill warns and is skipped rather than
+/// disappearing silently; the caller's fragment cap still bounds total size.
+fn always_load_skills_body(
+    workspace: &Path,
+    skills_dir: Option<&Path>,
+    session_context: &PromptSessionContext<'_>,
+) -> Option<String> {
+    let names = session_context.skills_config.always_load();
+    if names.is_empty() {
+        return None;
+    }
+    let registry = codewhale_skills::discover_for_workspace(
+        workspace,
+        skills_dir,
+        &session_context.skills_config,
+        session_context.plugin_registry,
+    );
+    let mut rendered = String::new();
+    for name in &names {
+        let Some(skill) = registry.get(name) else {
+            tracing::warn!(
+                target: "codewhale::skills",
+                skill = %name,
+                "skills.always_load entry names no discovered skill; it was not injected"
+            );
+            continue;
+        };
+        if !rendered.is_empty() {
+            rendered.push_str("\n\n");
+        }
+        rendered.push_str(&crate::tools::skill::format_skill_body(skill));
+    }
+    if rendered.len() > codewhale_core::fragments::MAX_FRAGMENT_BYTES {
+        tracing::warn!(
+            target: "codewhale::skills",
+            bytes = rendered.len(),
+            cap = codewhale_core::fragments::MAX_FRAGMENT_BYTES,
+            "skills.always_load total exceeds the fragment byte cap; the tail is truncated"
+        );
+    }
+    (!rendered.trim().is_empty()).then_some(rendered)
 }
 
 /// Build a WorldState from the common volatile session facts.
@@ -2301,6 +2350,78 @@ mod tests {
             text.contains("consult ### Whose word wins"),
             "authority recap must point at 0.9.0's precedence section"
         );
+    }
+
+    fn always_load_session_context(names: Vec<String>) -> PromptSessionContext<'static> {
+        PromptSessionContext {
+            skills_config: std::sync::Arc::new(codewhale_runtime::config::SkillsConfig {
+                always_load: Some(names),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn render_with_session_context(
+        workspace: &std::path::Path,
+        skills_dir: Option<&std::path::Path>,
+        session_context: PromptSessionContext<'static>,
+    ) -> String {
+        system_prompt_flat_text(&system_prompt_for_mode_with_context_skills_and_session(
+            workspace,
+            None,
+            skills_dir,
+            None,
+            session_context,
+        ))
+    }
+
+    #[test]
+    fn always_load_injects_configured_skill_body_on_turn_one() {
+        let _env_guard = crate::test_support::lock_test_env();
+        let tmp = tempdir().expect("tempdir");
+        let _home = ScopedHome::set(tmp.path().join("home"));
+        let workspace = tmp.path().join("workspace");
+        crate::test_support::trust_workspace(&workspace);
+        let configured_dir = tmp.path().join("configured-skills");
+        write_test_skill(&configured_dir, "spike-distillation", "gitflow rules");
+
+        let text = render_with_session_context(
+            &workspace,
+            Some(&configured_dir),
+            always_load_session_context(vec!["spike-distillation".to_string()]),
+        );
+        assert!(text.contains("# Skill: spike-distillation"), "{text}");
+        assert!(text.contains("# spike-distillation"), "{text}");
+
+        let unconfigured = render_with_session_context(
+            &workspace,
+            Some(&configured_dir),
+            always_load_session_context(Vec::new()),
+        );
+        assert!(!unconfigured.contains("# Skill: spike-distillation"));
+    }
+
+    #[test]
+    fn always_load_ignores_names_no_skill_matches() {
+        let _env_guard = crate::test_support::lock_test_env();
+        let tmp = tempdir().expect("tempdir");
+        let _home = ScopedHome::set(tmp.path().join("home"));
+        let workspace = tmp.path().join("workspace");
+        crate::test_support::trust_workspace(&workspace);
+        let configured_dir = tmp.path().join("configured-skills");
+        write_test_skill(&configured_dir, "present", "present skill");
+
+        let text = render_with_session_context(
+            &workspace,
+            Some(&configured_dir),
+            always_load_session_context(vec![
+                "present".to_string(),
+                "spike-distilaton".to_string(),
+            ]),
+        );
+        assert!(text.contains("# Skill: present"), "{text}");
+        assert!(!text.contains("spike-distilaton"), "{text}");
     }
 
     #[test]

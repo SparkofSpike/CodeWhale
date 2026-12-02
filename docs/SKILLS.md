@@ -383,6 +383,9 @@ skills_dir = "/path/to/skills"
 scan_codewhale_only = false
 listing_max_description_chars = 120
 listing_budget_fraction = 0.002
+# Skill names injected into the parent session at startup, as if
+# `load_skill name=<id>` ran on turn one. Unlisted skills are unaffected.
+always_load = []
 
 # Optional registry / install size overrides used by --remote, sync, and install.
 # registry_url = "https://…"
@@ -390,6 +393,8 @@ listing_budget_fraction = 0.002
 ```
 
 See [CONFIGURATION.md](CONFIGURATION.md) for the full config surface.
+
+`[skills] always_load` makes named skills reliably present without waiting for a model decision to call `load_skill`. At session start the parent session injects each listed skill's full body into the skills-tools fragment, before the first turn. Skills not listed are unaffected, and a name that matches no discovered skill is logged as a warning rather than silently skipped. The list merges like other `[skills]` fields — an explicit list replaces the inherited one — and accepts the same names as `load_skill name=<id>`, so `documents` and `docx` resolve alike. Combined output is capped by the fragment byte ceiling (`MAX_FRAGMENT_BYTES`, 40,000 bytes); anything beyond that is truncated with a warning. Because the body is computed once at session start and stays stable for the session, it does not disturb the KV-cache prefix.
 
 
 ### Bundled skills

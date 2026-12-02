@@ -2500,6 +2500,14 @@ pub struct SkillsConfig {
     /// Otherwise the flat root is visible only to compatible audit.
     #[serde(default)]
     pub flat_workspace_root: Option<bool>,
+    /// Skill names whose full body is injected into the parent session at
+    /// startup, as if `load_skill name=<id>` had run on turn one (#7648).
+    /// Unlisted skills are unaffected and the default is empty, so an unused
+    /// setting costs no prompt bytes. Unlike the on-demand catalogue this
+    /// re-adds no index: it is a per-skill, user-chosen exception for skills
+    /// that must apply to an entire class of work.
+    #[serde(default)]
+    pub always_load: Option<Vec<String>>,
     #[serde(skip)]
     pub creator_skills: bool,
 }
@@ -2533,6 +2541,22 @@ impl SkillsConfig {
     #[must_use]
     pub fn scan_codewhale_only(&self) -> bool {
         self.scan_codewhale_only.unwrap_or(false)
+    }
+
+    /// Skill names to inject at session start, trimmed, de-duplicated and in
+    /// declaration order (#7648). Empty when `always_load` is unset.
+    #[must_use]
+    pub fn always_load(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.always_load
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty())
+            .filter(|name| seen.insert(name.to_owned()))
+            .map(ToOwned::to_owned)
+            .collect()
     }
 }
 
@@ -10193,6 +10217,7 @@ fn merge_skills_config(
             flat_workspace_root: override_cfg
                 .flat_workspace_root
                 .or(base.flat_workspace_root),
+            always_load: override_cfg.always_load.or(base.always_load),
             creator_skills: false,
         }),
     }

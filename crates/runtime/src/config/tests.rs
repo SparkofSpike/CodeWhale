@@ -6720,6 +6720,30 @@ fn profile_skills_config_merges_individual_fields() {
 }
 
 #[test]
+fn skills_always_load_merges_and_normalizes_names() {
+    let base: Config = toml::from_str("[skills]\nalways_load = ['spike-distillation']").unwrap();
+    let override_cfg: Config = toml::from_str("[skills]\nalways_load = ['other']").unwrap();
+    let merged = merge_skills_config(base.skills.clone(), override_cfg.skills).unwrap();
+    assert_eq!(merged.always_load(), vec!["other".to_string()]);
+
+    let inherited = merge_skills_config(base.skills, None).unwrap();
+    assert_eq!(
+        inherited.always_load(),
+        vec!["spike-distillation".to_string()]
+    );
+
+    let normalized: Config =
+        toml::from_str("[skills]\nalways_load = [' a ', '', 'b', 'a']").unwrap();
+    assert_eq!(
+        normalized.skills.unwrap().always_load(),
+        vec!["a".to_string(), "b".to_string()]
+    );
+
+    let unset: Config = toml::from_str("[skills]\nregistry_url = 'x'").unwrap();
+    assert!(unset.skills.unwrap().always_load().is_empty());
+}
+
+#[test]
 fn removed_context_per_model_table_is_ignored_for_compatibility() -> Result<()> {
     let parsed: ConfigFile = toml::from_str(
         r#"

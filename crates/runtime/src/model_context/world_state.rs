@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use codewhale_models::SystemBlock;
 
-use super::fragment::{FragmentId, FragmentRender, FragmentRole, ModelContextFragment};
+use super::fragment::{
+    FragmentId, FragmentRender, FragmentRole, MAX_FRAGMENT_BYTES, ModelContextFragment,
+};
 
 /// Incremental render of WorldState against a previous snapshot.
 #[cfg(any(test, feature = "test-support"))]
@@ -132,10 +134,11 @@ impl WorldState {
 
     #[must_use]
     pub fn with_skills_tools(mut self, body: impl Into<String>) -> Self {
-        self.upsert(ModelContextFragment::new(
+        self.upsert(ModelContextFragment::with_max_bytes(
             FragmentId::SkillsTools,
             FragmentRole::SkillsTools,
             body,
+            MAX_FRAGMENT_BYTES,
         ));
         self
     }
