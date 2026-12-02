@@ -563,7 +563,7 @@ owner = "crates/memory"
 [[feature]]
 id = "skills"
 name = "Skill plugins"
-summary = "Trusted instruction packages with bundle policy, invocation controls, project-first catalog lookup, and an opt-in `always_load` list that injects named skills from turn one."
+summary = "Trusted instruction packages: bundle policy, invocation controls, project-first lookup, opt-in always_load."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/SKILLS.md"
