@@ -6,6 +6,11 @@
 //! harness aborts with `STATUS_STACK_BUFFER_OVERRUN` during rustc analysis on
 //! rustc 1.100.0 and the installed stable toolchain alike, so an integration
 //! target keeps the promise measurable.
+//!
+//! Every test holds a `SealedHome` because the code under test reads activation
+//! state from `$HOME/.codewhale/skills_state.toml` (`into_enabled`). Without the
+//! seal a developer who ran `/skills disable pdf` would see these guards fail on
+//! their own machine and pass in CI — the classic local-only red.
 
 use std::path::Path;
 
@@ -14,9 +19,16 @@ use codewhale_engine::prompts::{
     system_prompt_for_mode_with_context_skills_and_session,
 };
 use codewhale_runtime::config::SkillsConfig;
+use codewhale_runtime::test_support::SealedHome;
 
 fn write_skill(root: &Path, name: &str, body: &str) {
     write_skill_with_frontmatter(root, name, "", body);
+}
+
+/// Create a fresh isolated home for one test. Returned guard restores the
+/// environment unconditionally on drop, including on panic.
+fn sealed_home() -> SealedHome {
+    SealedHome::new()
 }
 
 fn write_skill_with_frontmatter(root: &Path, name: &str, extra: &str, body: &str) {
@@ -56,6 +68,7 @@ fn configured(names: &[&str]) -> SkillsConfig {
 
 #[test]
 fn always_load_puts_the_named_skill_body_in_the_first_turn_prompt() {
+    let _seal = sealed_home();
     let tmp = tempfile::tempdir().expect("tempdir");
     let workspace = tmp.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -77,6 +90,7 @@ fn always_load_puts_the_named_skill_body_in_the_first_turn_prompt() {
 
 #[test]
 fn always_load_skips_a_name_no_discovered_skill_matches() {
+    let _seal = sealed_home();
     let tmp = tempfile::tempdir().expect("tempdir");
     let workspace = tmp.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -97,6 +111,7 @@ fn always_load_skips_a_name_no_discovered_skill_matches() {
 
 #[test]
 fn always_load_refuses_a_skill_marked_explicit_only() {
+    let _seal = sealed_home();
     // `invocation: explicit-only` in a skill's frontmatter is the author saying
     // "do not load this for the model". `load_skill` enforces that through
     // `model_invocable()`; `always_load` must enforce it too, or the setting
@@ -123,6 +138,7 @@ fn always_load_refuses_a_skill_marked_explicit_only() {
 
 #[test]
 fn always_load_spends_one_body_when_two_names_resolve_to_one_skill() {
+    let _seal = sealed_home();
     // `always_load()` de-duplicates the raw strings, but `registry.get()` also
     // answers aliases and folds case. Without identity-level de-duplication,
     // ["pdf", "PDF"] would render the same body twice and burn the budget.
