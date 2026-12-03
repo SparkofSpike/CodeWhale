@@ -8067,6 +8067,23 @@ impl Engine {
                 });
             }
 
+            // `[skills] always_load` entries the activation gates refused while
+            // composing that header. The composer has no event channel and the
+            // non-interactive `exec` path installs no `tracing` subscriber, so
+            // park-then-speak is the only route that reaches both hosts. Deduped
+            // against history so a long session hears it once.
+            if let Some(notice) = crate::skills_notice::notice(&crate::skills_notice::take())
+                && !self.instruction_notice_in_history(&notice, &self.session.messages)
+            {
+                self.session.add_message(Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: notice,
+                        cache_control: None,
+                    }],
+                });
+            }
+
             self.record_mode_context(mode);
             self.record_creator_first_turn();
 

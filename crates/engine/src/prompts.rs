@@ -1398,7 +1398,11 @@ pub fn system_prompt_with_instruction_assembly_for_host(
 
     let session_relay_body = load_handoff_block(workspace);
 
-    let always_load_body = always_load_skills_body(workspace, skills_dir, &session_context);
+    let (always_load_body, always_load_refused) =
+        always_load_skills_body(workspace, skills_dir, &session_context);
+    for refusal in &always_load_refused {
+        crate::skills_notice::record(refusal);
+    }
 
     let mut world_state = world_state_from_session_facts(
         Some(workspace_body.as_str()),
@@ -1666,17 +1670,20 @@ fn render_route_fragment(session_context: &PromptSessionContext<'_>) -> String {
 /// `model_invocable()` refuses `explicit_only` and `disabled` skills. A skill
 /// the user switched off must not come back through this setting.
 ///
-/// A name that resolves to no injectable skill warns, naming why, rather than
-/// disappearing silently. Entries are de-duplicated by resolved skill identity,
-/// so an alias and its target cannot spend the byte budget twice.
+/// Also returns what it refused, as ready-to-show sentences. The caller turns
+/// them into a user-visible notice; `tracing` alone is not enough because the
+/// non-interactive `exec` path installs no subscriber, so a refused entry would
+/// vanish there. Entries are de-duplicated by resolved skill identity, so an
+/// alias and its target cannot spend the byte budget twice.
+#[expect(clippy::type_complexity)]
 fn always_load_skills_body(
     workspace: &Path,
     skills_dir: Option<&Path>,
     session_context: &PromptSessionContext<'_>,
-) -> Option<String> {
+) -> (Option<String>, Vec<String>) {
     let names = session_context.skills_config.always_load();
     if names.is_empty() {
-        return None;
+        return (None, Vec::new());
     }
     let registry = codewhale_skills::discover_for_workspace(
         workspace,
@@ -1686,6 +1693,7 @@ fn always_load_skills_body(
     )
     .into_enabled();
     let mut rendered = String::new();
+    let mut refused: Vec<String> = Vec::new();
     let mut injected: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for name in &names {
         let Some(skill) = registry.get(name) else {
@@ -1696,6 +1704,7 @@ fn always_load_skills_body(
                  filtered by [skills.bundled] policy, or in an untrusted project root; \
                  it was not injected"
             );
+            refused.push(format!("`{name}` matches no enabled skill"));
             continue;
         };
         if !skill.invocation.model_invocable() {
@@ -1706,6 +1715,10 @@ fn always_load_skills_body(
                 "skills.always_load entry names a skill that forbids model invocation \
                  (explicit_only or disabled); it was not injected"
             );
+            refused.push(format!(
+                "`{}` forbids model invocation ({:?})",
+                skill.name, skill.invocation
+            ));
             continue;
         }
         if !injected.insert(skill.name.as_str()) {
@@ -1724,7 +1737,8 @@ fn always_load_skills_body(
             "skills.always_load total exceeds the fragment byte cap; the tail is truncated"
         );
     }
-    (!rendered.trim().is_empty()).then_some(rendered)
+    let body = (!rendered.trim().is_empty()).then_some(rendered);
+    (body, refused)
 }
 
 /// Build a WorldState from the common volatile session facts.

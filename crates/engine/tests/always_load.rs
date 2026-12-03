@@ -27,8 +27,14 @@ fn write_skill(root: &Path, name: &str, body: &str) {
 
 /// Create a fresh isolated home for one test. Returned guard restores the
 /// environment unconditionally on drop, including on panic.
+///
+/// Also drains the process-wide refusal slot. `skills_notice` is shared by the
+/// whole test binary, so any guard that renders a prompt leaves an entry there;
+/// starting from empty is what the engine itself does after every compose.
 fn sealed_home() -> SealedHome {
-    SealedHome::new()
+    let seal = SealedHome::new();
+    let _ = codewhale_engine::skills_notice::take();
+    seal
 }
 
 fn write_skill_with_frontmatter(root: &Path, name: &str, extra: &str, body: &str) {
@@ -153,5 +159,57 @@ fn always_load_spends_one_body_when_two_names_resolve_to_one_skill() {
         text.matches("pdf body").count(),
         1,
         "one skill listed under two spellings must contribute one body: {text}"
+    );
+}
+
+#[test]
+fn refusal_notice_collapses_duplicates() {
+    // The composer records a refusal on every compose, so the same entry
+    // arrives repeatedly. It must not accumulate.
+    //
+    // The slot is process-wide and other tests in this binary render prompts,
+    // so this asserts about its own keys rather than the list length: a length
+    // assertion would be a race against whatever else is mid-flight.
+    let _seal = sealed_home();
+    codewhale_engine::skills_notice::record("collapse-probe matches no enabled skill");
+    codewhale_engine::skills_notice::record("collapse-probe matches no enabled skill");
+    codewhale_engine::skills_notice::record("second-probe forbids model invocation");
+
+    let drained = codewhale_engine::skills_notice::take();
+    let collapse = drained
+        .iter()
+        .filter(|entry| entry.starts_with("collapse-probe"))
+        .count();
+    assert_eq!(
+        collapse, 1,
+        "the repeated entry must appear once: {drained:?}"
+    );
+    assert!(
+        drained
+            .iter()
+            .any(|entry| entry.starts_with("second-probe")),
+        "the distinct entry must survive: {drained:?}"
+    );
+    assert!(
+        !codewhale_engine::skills_notice::take()
+            .contains(&"collapse-probe matches no enabled skill".to_string()),
+        "a drain must empty the slot"
+    );
+}
+
+#[test]
+fn refusal_notice_names_every_refused_entry() {
+    let _seal = sealed_home();
+    let text = codewhale_engine::skills_notice::notice(&[
+        "alpha matches no enabled skill".to_string(),
+        "beta forbids model invocation (ExplicitOnly)".to_string(),
+    ])
+    .expect("a notice for two refusals");
+    assert!(text.contains("2 entry(s)"), "{text}");
+    assert!(text.contains("alpha"), "{text}");
+    assert!(text.contains("beta"), "{text}");
+    assert!(
+        codewhale_engine::skills_notice::notice(&[]).is_none(),
+        "no refusals means no notice"
     );
 }
