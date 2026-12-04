@@ -10706,7 +10706,7 @@ impl Engine {
         let always = codewhale_skills::render_always_loaded_skills(
             &registry,
             &always_load,
-            skills_config.bundled.disabled.as_deref().unwrap_or(&[]),
+            &skills_config.bundled,
         );
         let listing_config = codewhale_skills::SkillListingConfig::from_config(&skills_config);
         let budget_chars = listing_config.budget_chars(context_window_tokens);
@@ -10756,13 +10756,69 @@ impl Engine {
         self.child_host.is_none() && self.rlm_host.is_none() && !runtime_chat_isolated
     }
 
+    /// Skill names carried by a rendered `always_loaded_skills` block, in the
+    /// `<skill name="…">` form `render_always_loaded_skills` emits.
+    fn injected_skill_names(block: &str) -> impl Iterator<Item = String> + '_ {
+        block
+            .match_indices("<skill name=\"")
+            .filter_map(|(at, prefix)| {
+                let rest = &block[at + prefix.len()..];
+                let end = rest.find('"')?;
+                Some(rest[..end].to_string())
+            })
+    }
+
     async fn record_current_skills_context(&mut self) {
         if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
             return;
         }
+        // `/skills disable` writes the state store, not this cache, so a hit cannot
+        // be trusted on its own: the injected body would otherwise stay in context
+        // while `load_skill` refuses the skill (#7666).
+        //
+        // The store is a file read guarded by an advisory lock, so it runs off the
+        // async thread (AGENTS.md, #6149). Reading it per model step is deliberate:
+        // the alternative is a stale body the user cannot clear without a new
+        // session, and a compose is already the place this context is decided.
+        let cached_block = self
+            .session
+            .cached_skills_context
+            .as_ref()
+            .map(|(block, _)| block.clone());
+        let cached_still_enabled = match cached_block {
+            None => false,
+            Some(block) => {
+                let injected: Vec<String> = block
+                    .as_deref()
+                    .map(|body| Self::injected_skill_names(body).collect())
+                    .unwrap_or_default();
+                // Only preloaded bodies are revalidated. A block with none carries
+                // the index (plus any `<skills_warnings>`), and index entries are
+                // not named by `<skill name=`, so a skill disabled under an empty
+                // `always_load` keeps its index line until something else
+                // invalidates the cache. That asymmetry with the body path is
+                // deliberate: the index is a one-line pointer, and re-reading the
+                // store per step to refresh it would buy little.
+                if injected.is_empty() {
+                    true
+                } else {
+                    crate::tools::skill::spawn_skill_task(move || {
+                        match codewhale_runtime::skill_state::SkillStateStore::load_default() {
+                            // Unreadable is not "disabled": keep the cached block
+                            // rather than forcing a re-discovery every step.
+                            Err(_) => true,
+                            Ok(state) => injected.iter().all(|name| state.is_enabled(name)),
+                        }
+                    })
+                    .await
+                    .unwrap_or(false)
+                }
+            }
+        };
         let context = match self.session.cached_skills_context.as_ref() {
-            Some(cached) => Ok(cached.clone()),
-            None => {
+            Some(cached) if cached_still_enabled => Ok(cached.clone()),
+            _ => {
+                self.session.cached_skills_context = None;
                 self.discover_skills_context(
                     self.active_context_window.map(|window| window.tokens),
                     Arc::clone(&self.plugin_registry),
