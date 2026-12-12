@@ -121,12 +121,29 @@ pub(crate) fn answer_transcript_text(
 /// A hook that rewrote it through `updatedInput` executed a different request
 /// than the one recovered here; the engine does not persist the executed one.
 pub(crate) fn restored_answer_text(input: &serde_json::Value, result: &str) -> Option<String> {
+    let (request, response) = restored_answer(input, result)?;
+    answer_transcript_text(Some(&request), &response)
+}
+
+/// Whether a saved `request_user_input` result still decodes.
+///
+/// Every question skipped is a decodable answer with no text, so this answers
+/// only whether the bytes survived storage; the caller needs the difference to
+/// tell "nothing was said" from "the record can no longer be read".
+pub(crate) fn restored_answer_decodes(input: &serde_json::Value, result: &str) -> bool {
+    restored_answer(input, result).is_some()
+}
+
+fn restored_answer(
+    input: &serde_json::Value,
+    result: &str,
+) -> Option<(UserInputRequest, UserInputResponse)> {
     let answer = result
         .split_once("\n\n[hook context] ")
         .map_or(result, |(answer, _)| answer);
     let response: UserInputResponse = serde_json::from_str(answer).ok()?;
     let request: UserInputRequest = serde_json::from_value(input.clone()).ok()?;
-    answer_transcript_text(Some(&request), &response)
+    Some((request, response))
 }
 
 fn push_option_lines(

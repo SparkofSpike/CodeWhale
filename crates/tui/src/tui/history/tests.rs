@@ -4420,9 +4420,13 @@ fn a_resumed_answer_that_no_longer_parses_leaves_only_the_call() {
     };
     let transcript = vec![call.clone(), result];
     let cells = super::history_cells_from_message_with_results(&call, &transcript);
-    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+    let [HistoryCell::Tool(_), HistoryCell::System { content }] = cells.as_slice() else {
         panic!("an unreadable result must not invent a message, got {cells:?}");
     };
+    assert!(
+        content.contains("could not be rebuilt"),
+        "the missing message is named rather than skipped silently: {content}"
+    );
 }
 
 #[test]
@@ -4558,9 +4562,13 @@ fn a_resumed_answer_without_a_readable_request_is_not_replayed() {
     };
     let transcript = vec![call.clone(), results];
     let cells = super::history_cells_from_message_with_results(&call, &transcript);
-    let [HistoryCell::Tool(_)] = cells.as_slice() else {
+    let [HistoryCell::Tool(_), HistoryCell::System { content }] = cells.as_slice() else {
         panic!("an undecodable request must not invent a headerless answer, got {cells:?}");
     };
+    assert!(
+        content.contains("could not be rebuilt"),
+        "the missing message is named rather than skipped silently: {content}"
+    );
 }
 
 #[test]

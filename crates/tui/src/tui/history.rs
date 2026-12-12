@@ -899,6 +899,9 @@ pub fn history_cells_from_message_in_workspace(
     // Answers trail every card the message drew, where the live path leaves
     // them: it appends to an active cell that already holds the whole message.
     let mut deferred_answers: Vec<String> = Vec::new();
+    // A request whose choice could not be rebuilt: its card is already drawn,
+    // and saying so beats leaving a gap where a jump target used to be.
+    let mut unrebuildable_answers = 0usize;
     let runtime_owned = codewhale_models::turn_classify::is_runtime_owned_user_message(msg);
 
     for (block_index, block) in msg.content.iter().enumerate() {
@@ -1088,10 +1091,15 @@ pub fn history_cells_from_message_in_workspace(
                 if is_request_user_input(name)
                     && let Some((content, is_error)) = unique_reply
                     && is_error != Some(true)
-                    && let Some(answer) =
-                        crate::tui::user_input::restored_answer_text(input, content)
                 {
-                    deferred_answers.push(answer);
+                    match crate::tui::user_input::restored_answer_text(input, content) {
+                        Some(answer) => deferred_answers.push(answer),
+                        // Nothing was said (every question skipped) is not a
+                        // record that rotted; only the latter is worth naming.
+                        None if crate::tui::user_input::restored_answer_decodes(input, content) => {
+                        }
+                        None => unrebuildable_answers += 1,
+                    }
                 }
             }
             _ => {}
@@ -1103,6 +1111,14 @@ pub fn history_cells_from_message_in_workspace(
             .into_iter()
             .map(|content| HistoryCell::Answer { content }),
     );
+    if unrebuildable_answers > 0 {
+        cells.push(HistoryCell::System {
+            content: format!(
+                "{unrebuildable_answers} answer(s) could not be rebuilt; the choice remains \
+                 readable in the result above."
+            ),
+        });
+    }
 
     cells
 }
