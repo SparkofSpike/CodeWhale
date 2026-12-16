@@ -4,6 +4,9 @@ name: Windows binary (scratch)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - ci/windows-git-probe
 
 permissions:
   contents: read
